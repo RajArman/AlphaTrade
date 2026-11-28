@@ -2,27 +2,28 @@
 
 A full-stack paper-trading platform where users trade stocks with a virtual wallet — real trade execution and portfolio math, simulated market data.
 
+> Built on a base UI/marketing site by Vinayak Gawade (initial commits, Oct 2025 – Jan 2026). The paper-trading engine, real-time prices, caching, tests and CI were added by Arman Raj — see `git log` for the exact split.
+
 [Repository](https://github.com/RajArman/AlphaTrade)
 
 ---
 
 ## 📌 About the Project
 
-AlphaTrade lets a user sign up, receive a virtual starting balance, and buy/sell stocks against simulated, real-time-updating prices. Every trade is validated and applied atomically against the user's wallet and holdings on the backend, so the portfolio, transaction history, and balance shown on the dashboard always reflect a consistent state — there's no client-side trust involved in the financial calculations.
+AlphaTrade lets a user sign up, receive a virtual starting balance (₹1,00,000), and buy/sell stocks against simulated, real-time-updating prices. The **server decides every execution price**; each trade is validated and applied atomically against the user's wallet and holdings, so the portfolio, transaction history, and balance shown on the dashboard always reflect a consistent state — there's no client-side trust involved in the financial calculations.
 
 The project is split into three independent apps: a marketing/auth site (`frontend/`), the trading dashboard (`dashboard/`), and a shared Express/MongoDB API (`backend/`).
 
 ## ✨ Features
 
-- **Authentication** — JWT-based signup/login/logout, bcrypt password hashing, rate-limited auth endpoints, and clear duplicate email/username handling; every trading request is scoped to the authenticated user, so one account can never read or modify another's data
-- **Virtual wallet** — every new account starts with a simulated balance used for all trading
-- **Buy & sell execution** — quantity/price validation, atomic balance and holdings updates (a trade can't partially apply), insufficient-balance and overselling protection
-- **Holdings & weighted average cost** — repeated buys of the same stock correctly recompute the average buy price
-- **Portfolio calculations** — invested value, current value, and profit/loss computed from live holdings data
-- **Transaction history** — dated, chronologically ordered record of every buy and sell
-- **Real-time simulated prices** — a Socket.IO stream pushes simulated price updates to the watchlist and pre-fills the trade price when a buy/sell window opens
-- **Cached dashboard summary** — an optional Redis cache in front of the summary endpoint, with automatic fallback to MongoDB if Redis is unavailable
-- **Portfolio insights** — best/worst performing holding, order activity, and overall portfolio health at a glance
+- **Authentication** — signup/login/logout with bcrypt hashing and Zod validation; the session is handed from the marketing site to the dashboard with a **single-use, 60-second login code** (never the JWT in a URL); auth endpoints are rate-limited with a **MongoDB-backed store** that holds across serverless instances; every trading request is scoped to the authenticated user
+- **Virtual wallet** — every new account starts with ₹1,00,000; balances are rounded to paise inside the database on every update
+- **Server-authoritative market orders** — the server fills at its own price; the price the user saw is checked against a **2% slippage tolerance** (409 if the market moved further); only listed symbols, whole-share quantities
+- **Atomic, concurrency-safe execution** — MongoDB transactions + conditional atomic updates: no overdraft, no overselling, verified by tests that fire 20 simultaneous orders
+- **Idempotent orders** — an `Idempotency-Key` per order attempt means a double click or a retried request executes once
+- **Holdings & weighted average cost**, **portfolio P&L at live prices**, **transaction history** (newest first, index-backed)
+- **Real-time prices** — a deterministic simulated price engine streamed over **Socket.IO** every 3 s; where WebSockets aren't available (Vercel serverless) the dashboard **falls back to polling** `GET /prices` — same prices, same cadence
+- **Redis cache** for per-user holdings and order history, invalidated after each committed trade, with automatic MongoDB fallback when Redis is unavailable
 
 ## 🛠️ Tech Stack
 
@@ -34,15 +35,16 @@ The project is split into three independent apps: a marketing/auth site (`fronte
 - Node.js, Express 5
 - Socket.IO (real-time price simulation)
 - Zod (request validation)
-- express-rate-limit (auth rate limiting)
+- express-rate-limit with a custom MongoDB store (per-IP on auth, per-user on trading and analytics)
 
 ### Database
 - MongoDB with Mongoose
-- Redis — optional caching layer (`ioredis`/`redis` client), used only for the dashboard summary endpoint
+- Redis — optional caching layer (`redis` / node-redis client) for per-user holdings and order history
 
 ### Authentication
 - JWT (`jsonwebtoken`), bcrypt password hashing (`bcryptjs`)
-- Auth-scoped rate limiting on signup/login
+- One-time login codes (SHA-256-hashed, TTL-indexed) for the cross-domain handoff
+- Auth rate limiting shared across instances via MongoDB
 
 ### Testing
 - **Backend unit tests** — Node.js's built-in test runner (`node:test`), no external testing framework
@@ -77,64 +79,62 @@ AlphaTrade
 
 ## 🧪 Testing
 
-**98 backend tests total** (74 unit + 24 integration).
+**241 backend tests** (112 unit + 129 integration) **+ 2 frontend tests**, all passing.
 
-**Backend unit tests** — 74 tests written with Node's built-in test runner, no additional testing framework or dependency. They cover:
-- Buy/sell validation, atomic balance/holdings math, and weighted average cost calculation
-- Portfolio value and profit/loss calculations
-- Wallet defaults and legacy-user balance handling
-- Auth validation schemas and duplicate-account error handling
-- The Redis cache layer's hit/miss/fallback behavior, using injected fake clients rather than a real Redis instance
+| Suite | Runner | Tests | Coverage |
+|---|---|---|---|
+| Backend unit | Node's built-in `node:test` | 112 | 100% lines on the trade-logic modules (`tradeMath`, `portfolioMath`, `portfolioAnalytics`, `marketPrice`, `money`, `validation`) |
+| Backend integration | Vitest + Supertest + `mongodb-memory-server` replica set | 129 | API layer: 100% lines/statements/functions, 94.84% branches — enforced in CI (95/95/95/90 floors) |
+| Marketing site | Vitest + React Testing Library | 2 | — |
 
-These are pure-logic unit tests — they don't require a running MongoDB or Redis instance. Run them with:
+The integration suite runs the real Express app against a real in-memory MongoDB **replica set** (transactions need one) and includes:
+- **Concurrency**: 20 simultaneous buys against a balance that covers 7 → exactly 7 fill; 10 simultaneous sells → no overselling; concurrent first buys → one holding
+- **Idempotency**: retries and simultaneous duplicate requests execute once; key reuse for a different order → 422
+- **Security regressions**: client-supplied prices can't set the fill price; invalid login input → 400 (not 500); login codes are single-use and expire
+- **Rate limiting** across two app instances sharing one MongoDB counter; per-user limits that don't throttle other users on the same IP
+- **Cross-user isolation**: another user's order id is a 404 indistinguishable from a missing one; portfolio analytics only ever see the caller's data
+- **Cache behaviour** end to end: hit, miss, invalidation after commit, Redis outage fallback
+- **Real-time**: a real Socket.IO client receives the snapshot on connect and on each tick
 
-```bash
-cd backend
-npm test
-
-# with coverage
-node --test --experimental-test-coverage tests/*.test.js
-```
-
-This covers ~98% of the core trading/portfolio calculation logic these unit tests target (the `utils/` and `model/` layers) — not a claim about overall backend coverage, which is measured separately below.
-
-**Backend integration tests** — 24 tests using Vitest + Supertest against the real Express app, backed by a real in-memory MongoDB replica set (`mongodb-memory-server`, required since buy/sell rely on MongoDB transactions). They exercise full HTTP request/response cycles rather than isolated functions, covering:
-- Signup/login, password hashing, and duplicate-account rejection
-- Protected-route auth enforcement, including that one user can never see another user's holdings
-- End-to-end buy/sell execution: balance changes, weighted-average recalculation, insufficient-balance and overselling rejection, and order history/dashboard summary reflecting real trades
+"API layer" = `app.js`, `realtime.js`, `controllers/`, `middlewares/`, `routes/`, `model/`, `schemas/`, `utils/`. Excluded: `index.js` and `api/index.js` (process bootstrap only).
 
 ```bash
 cd backend
-npm run test:integration
-
-# with coverage
-npm run test:integration:coverage
+npm test                            # unit tests
+npm run test:integration:coverage   # integration tests + coverage thresholds
 ```
 
-**Marketing site** — a Vitest + React Testing Library test for the landing page's Hero component. Run with:
+## 📈 Redis cache benchmark
+
+`backend/bench/cache-benchmark.js` measures the cache with the **same seeded workload twice** (cache OFF, then ON): 50 concurrent users × 20 dashboard page loads (the 4 parallel requests the dashboard really makes), one trade every 5 loads. MongoDB reads are **counted** from the driver's command-monitoring events, not estimated.
+
+The canonical numbers come from the CI `benchmark` job (real `redis:7` service container): see the job summary page and the `cache-benchmark-results` artifact.
 
 ```bash
-cd frontend
-npm test
+cd backend
+REDIS_URL=redis://localhost:6379 npm run bench
 ```
+
+Baseline (cache OFF, deterministic): 7.2 MongoDB reads per page load — 4 of them are the auth middleware's per-request user lookup, which is deliberately not cached (a deleted user must lose access immediately).
 
 ## ⚙️ CI Pipeline
 
-A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push and pull request targeting `main`, with four independent jobs:
+A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push and pull request targeting `main` (and on demand):
 
-- **backend-unit** — install, run the 74 unit tests with coverage
-- **backend-integration** — install, run the 24 Supertest/mongodb-memory-server integration tests (no external MongoDB service or secrets required)
+- **backend-unit** — 112 unit tests with coverage
+- **backend-integration** — 129 integration tests; fails if API-layer coverage drops below the thresholds
+- **benchmark** — Redis cache benchmark against a `redis:7` service container (not on PRs)
 - **dashboard** — install, lint, production build
 - **frontend** — install, run tests, lint, production build
 
-This is CI only — it verifies the codebase builds and passes its checks, and does not deploy anything.
+This is CI only — it does not deploy anything.
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
 - Node.js 22+
-- A MongoDB connection string (e.g. MongoDB Atlas)
+- A MongoDB connection string (a replica set, e.g. MongoDB Atlas — transactions require one)
 - Redis connection string (optional — the app runs without it)
 
 ### Installation
@@ -172,7 +172,7 @@ VITE_SOCKET_URL=http://localhost:3002
 ### Running the Application
 
 ```bash
-# Backend
+# Backend (HTTP API + Socket.IO price stream)
 cd backend
 npm start
 
@@ -188,23 +188,36 @@ npm run dev
 ## 🔌 API Overview
 
 **Auth** (`/auth`)
-- `POST /signup`, `POST /login` — rate-limited, Zod-validated
+- `POST /signup`, `POST /login` — rate-limited, Zod-validated; set an httpOnly cookie and return a one-time `loginCode`
+- `POST /exchange` — redeem a `loginCode` (single-use, 60 s) for a session token
 - `GET /me` — returns the authenticated user
 - `POST /logout`
 
+**Market data** (public)
+- `GET /prices` — current simulated price of every listed symbol (polling fallback for the Socket.IO stream)
+- `GET /prices/:symbol` — one symbol's current price (case-insensitive; 404 if not listed)
+
 **Trading** (JWT-protected)
-- `GET /dashboardSummary` — portfolio value, P&L, wallet balance (Redis-cached)
-- `GET /allHoldings`, `GET /allOrders`
-- `POST /newOrder` — buy
-- `POST /sellOrder` — sell
+- `GET /dashboardSummary` — portfolio value and P&L at live prices, wallet balance
+- `GET /allHoldings`, `GET /allOrders` — Redis-cached per user
+- `POST /newOrder` — market buy `{ name, qty, price? }` (`price` = the price the user saw; optional `Idempotency-Key` header)
+- `POST /sellOrder` — market sell, same shape
+- `GET /orders/:id` — one of the caller's orders (404 for anyone else's)
+- `GET /portfolio/allocation` — each holding's share of the portfolio and of the account (stocks + cash) at live prices
+- `GET /portfolio/performance` — total return vs the opening balance, split into realised P&L (replayed from order history) and unrealised P&L, overall and per symbol
+
+Order routes are limited to 30 requests/min per user; `/orders/:id` and `/portfolio/*` to 60/min per user (MongoDB-backed, so the limits hold across serverless instances). 15 endpoints in total.
 
 ## 🧠 Engineering Highlights
 
-- **Atomic, concurrency-safe trade execution** — buy and sell orders run inside MongoDB transactions, so a partial failure can never leave the wallet, holdings, and order history out of sync with each other; balance and holding updates use atomic conditional queries (`$gte`/`$inc` in a single operation), so two concurrent requests can't overdraw a balance or oversell a holding
-- **Cache with a real fallback path** — the Redis caching layer is written so its client is injectable, letting the hit/miss/failure logic be unit-tested without a live Redis instance, and the app functions identically with Redis absent
-- **Race-safe account creation** — signup checks for duplicate email/username up front, and separately handles the database-level unique-constraint error as a fallback for near-simultaneous requests
-- **Real-time price stream scoped to where it works** — Socket.IO runs on the persistent Node process used for local development; the code and docs are explicit that it does not run on the serverless deployment, rather than silently pretending it does
-- **Test suite with no framework overhead** — all 74 backend tests run on Node's built-in test runner, keeping the dependency footprint minimal while still exercising the real validation and calculation logic
+- **Server-authoritative pricing that works on serverless** — the price is a pure function of (symbol, 3-second tick), so every Vercel instance, the Socket.IO stream and the polling endpoint agree without shared state; the server fills at that price with slippage protection
+- **Atomic, concurrency-safe trade execution** — transactions plus conditional `findOneAndUpdate` filters (`balance ≥ cost`, `qty ≥ sold`); concurrent orders by one user conflict on the user document and are retried by `withTransaction`. Verified with simultaneous-request tests and a mutation check (removing the balance guard makes the overdraft test fail)
+- **Idempotent orders** — partial unique index on `{ user, idempotencyKey }`; a racing duplicate aborts and returns the winner's result
+- **Money without float drift** — balances updated with an update pipeline and `$round` inside MongoDB
+- **No JWT in URLs** — cross-domain login handoff via hashed, single-use, TTL-expiring codes
+- **Rate limiting that works on serverless** — express-rate-limit backed by an atomic MongoDB counter
+- **Cache with a real fallback path** — injectable client, invalidation only after commit, prices never cached; hit/miss/outage tested end to end
+- **Measured, not claimed** — read reduction comes from a reproducible benchmark that counts MongoDB commands
 
 ## 👨‍💻 Author
 
