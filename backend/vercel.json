@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "upgrade/alphatrade": false
+    }
+  }
+}
