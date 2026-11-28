@@ -1,4 +1,4 @@
-import { beforeAll, afterEach, afterAll } from "vitest";
+import { beforeAll, afterEach, afterAll, vi } from "vitest";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -17,11 +17,18 @@ beforeAll(async () => {
   // so a single-node in-memory replica set is used here instead.
   mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongod.getUri());
+
+  // Build every model's indexes before any test runs. The unique
+  // { user, name } holdings index and the idempotency index are part of
+  // the correctness guarantees under test, so they must exist up front
+  // (Mongoose otherwise builds them in the background).
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
 });
 
 // Each test starts from a clean database - tests don't depend on each
 // other's data or on run order.
 afterEach(async () => {
+  vi.restoreAllMocks();
   const { collections } = mongoose.connection;
   await Promise.all(
     Object.values(collections).map((collection) => collection.deleteMany({}))

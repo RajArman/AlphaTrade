@@ -4,6 +4,7 @@ import axios from "axios";
 
 import GeneralContext from "./GeneralContext";
 import { API_BASE_URL } from "../config";
+import { getAuthConfig, newIdempotencyKey } from "../auth";
 import "./BuyActionWindow.css"; // reuse same css for now
 
 const SellActionWindow = ({ uid }) => {
@@ -16,6 +17,9 @@ const SellActionWindow = ({ uid }) => {
   const [stockPrice, setStockPrice] = useState(() => livePrices[uid] ?? 0);
   const [errorMessage, setErrorMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // One key per window opening: if the request is retried or the button
+  // double-clicked, the server executes this order at most once.
+  const [idempotencyKey] = useState(newIdempotencyKey);
 
 const handleSellClick = async () => {
   const qty = Number(stockQuantity);
@@ -35,7 +39,7 @@ const handleSellClick = async () => {
   setIsSubmitting(true);
 
   try {
-    const token = localStorage.getItem("token");
+    const authConfig = getAuthConfig();
 
     await axios.post(
       `${API_BASE_URL}/sellOrder`,
@@ -46,10 +50,8 @@ const handleSellClick = async () => {
         mode: "SELL",
       },
       {
-        withCredentials: true,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        ...authConfig,
+        headers: { ...authConfig.headers, "Idempotency-Key": idempotencyKey },
       }
     );
 
@@ -57,6 +59,12 @@ const handleSellClick = async () => {
     closeSellWindow();
   } catch (error) {
     console.error("Error in sell:", error);
+    // 409 = the market moved more than 2% from the price shown. The
+    // server sends the current price; put it in the box so the user can
+    // review it and resubmit.
+    if (error.response?.status === 409 && error.response.data?.price) {
+      setStockPrice(error.response.data.price);
+    }
     setErrorMessage(
       error.response?.data?.message || "Failed to place order. Please try again."
     );
