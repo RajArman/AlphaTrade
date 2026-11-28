@@ -45,3 +45,20 @@ export const idempotencyKeySchema = z
   .min(8, "Idempotency-Key must be 8-100 characters")
   .max(100, "Idempotency-Key must be 8-100 characters")
   .regex(/^[A-Za-z0-9_-]+$/, "Idempotency-Key may only contain letters, digits, - and _");
+
+// --- Route parameters ----------------------------------------------------
+
+// GET /prices/:symbol. Shape is checked here (400 for junk); whether the
+// symbol is LISTED is a separate 404 in the route. Symbols are upper-case
+// and may contain "&" (M&M), sent URL-encoded as M%26M.
+export const symbolParamSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z0-9&.-]{1,20}$/, "Invalid stock symbol");
+
+// GET /orders/:id - a MongoDB ObjectId (24 hex characters). Validating it
+// first turns a malformed id into a 400 instead of a Mongoose CastError.
+export const objectIdParamSchema = z
+  .string()
+  .regex(/^[a-f0-9]{24}$/i, "Invalid order id");

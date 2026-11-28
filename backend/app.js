@@ -13,7 +13,13 @@ import cookieParser from "cookie-parser";
 import authRoutes from "./routes/authRoutes.js";
 
 import { verifyUser } from "./middlewares/authMiddleware.js";
-import { buyOrderSchema, sellOrderSchema, idempotencyKeySchema } from "./utils/validation.js";
+import {
+  buyOrderSchema,
+  sellOrderSchema,
+  idempotencyKeySchema,
+  symbolParamSchema,
+  objectIdParamSchema,
+} from "./utils/validation.js";
 import {
   InsufficientBalanceError,
   HoldingNotFoundError,
@@ -21,7 +27,9 @@ import {
 } from "./utils/tradeErrors.js";
 import { calculateTotalCost, calculateWeightedAverage } from "./utils/tradeMath.js";
 import { calculatePortfolioTotals, calculateTotalAccountValue } from "./utils/portfolioMath.js";
-import { priceFeed, isKnownSymbol, exceedsSlippage } from "./utils/marketPrice.js";
+import { priceFeed, isKnownSymbol, exceedsSlippage, getTick, TICK_MS } from "./utils/marketPrice.js";
+import { calculateAllocation, calculatePerformance } from "./utils/portfolioAnalytics.js";
+import { createUserRateLimiter } from "./utils/userRateLimiter.js";
 import { buildPriceSnapshot } from "./utils/priceSimulator.js";
 import { CACHE_NAMESPACES, readThrough, invalidateUserCache } from "./utils/cache.js";
 
@@ -54,6 +62,12 @@ app.use(cors({
 }));
 
 app.use(cookieParser());
+
+// Per-user limits on authenticated routes (keyed by user id, after
+// verifyUser). Generous for a human, tight for a script: placing orders is
+// a write + transaction; the analytics routes scan the order history.
+const orderRateLimiter = createUserRateLimiter({ prefix: "orders:", limit: 30 });
+const analyticsRateLimiter = createUserRateLimiter({ prefix: "analytics:", limit: 60 });
 
 // --- Read paths (cached) -------------------------------------------------
 
@@ -131,6 +145,88 @@ app.get("/allOrders", verifyUser, async (req, res) => {
   res.json(await getUserOrders(req.user._id));
 });
 
+// Public: one symbol's current price (same engine and tick as /prices and
+// trade execution). Not rate-limited: it's a pure in-memory computation,
+// cheaper than the MongoDB round trip a shared limiter would add.
+app.get("/prices/:symbol", (req, res) => {
+  const parsed = symbolParamSchema.safeParse(req.params.symbol);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: parsed.error.issues[0].message });
+  }
+
+  const symbol = parsed.data;
+  if (!isKnownSymbol(symbol)) {
+    return res.status(404).json({ success: false, message: "Unknown stock symbol" });
+  }
+
+  const at = Date.now();
+  res.json({
+    success: true,
+    symbol,
+    price: priceFeed.getPrice(symbol, at),
+    tick: getTick(at),
+    tickMs: TICK_MS,
+    asOf: new Date(at).toISOString(),
+  });
+});
+
+// One order (e.g. a receipt for a just-placed trade). Authorisation is in
+// the query itself: { _id, user } means another user's order is simply not
+// found - a 404, the same answer as a non-existent id, so the endpoint
+// can't be used to probe which order ids exist.
+app.get("/orders/:id", verifyUser, analyticsRateLimiter, async (req, res) => {
+  const parsed = objectIdParamSchema.safeParse(req.params.id);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: parsed.error.issues[0].message });
+  }
+
+  try {
+    const order = await OrdersModel.findOne({ _id: parsed.data, user: req.user._id }).lean();
+    if (!order) {
+      return res.status(404).json({ success: false, message: "Order not found" });
+    }
+    res.json({ success: true, order });
+  } catch (error) {
+    console.error("Order lookup failed:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch order" });
+  }
+});
+
+// How the account is split across stocks and cash, at live prices.
+app.get("/portfolio/allocation", verifyUser, analyticsRateLimiter, async (req, res) => {
+  try {
+    const holdings = withLivePrices(await getUserHoldings(req.user._id));
+    res.json({ success: true, ...calculateAllocation(holdings, getUserBalance(req.user)) });
+  } catch (error) {
+    console.error("Portfolio allocation failed:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch portfolio allocation" });
+  }
+});
+
+// Total return vs the opening balance, split into realised P&L (replayed
+// from the order history) and unrealised P&L (open holdings at live
+// prices), overall and per symbol. Reuses the cached holdings and orders.
+app.get("/portfolio/performance", verifyUser, analyticsRateLimiter, async (req, res) => {
+  try {
+    const [holdings, orders] = await Promise.all([
+      getUserHoldings(req.user._id),
+      getUserOrders(req.user._id),
+    ]);
+
+    res.json({
+      success: true,
+      ...calculatePerformance({
+        orders,
+        holdings: withLivePrices(holdings),
+        cash: getUserBalance(req.user),
+        openingBalance: DEFAULT_STARTING_BALANCE,
+      }),
+    });
+  } catch (error) {
+    console.error("Portfolio performance failed:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch portfolio performance" });
+  }
+});
 
 // --- Order execution -----------------------------------------------------
 
@@ -220,7 +316,7 @@ const slippageResponse = (res, expectedPrice, executionPrice) =>
     price: executionPrice,
   });
 
-app.post("/newOrder", verifyUser, async (req, res) => {
+app.post("/newOrder", verifyUser, orderRateLimiter, async (req, res) => {
   const order = parseOrderRequest(req, buyOrderSchema);
   if (order.error) {
     return res.status(400).json({ success: false, message: order.error });
@@ -342,7 +438,7 @@ app.post("/newOrder", verifyUser, async (req, res) => {
   }
 });
 
-app.post("/sellOrder", verifyUser, async (req, res) => {
+app.post("/sellOrder", verifyUser, orderRateLimiter, async (req, res) => {
   const order = parseOrderRequest(req, sellOrderSchema);
   if (order.error) {
     return res.status(400).json({ success: false, message: order.error });
