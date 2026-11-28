@@ -1,4 +1,6 @@
-export const calculateTotalCost = (qty, price) => qty * price;
+import { roundMoney } from "./money.js";
+
+export const calculateTotalCost = (qty, price) => roundMoney(qty * price);
 
 export const calculateWeightedAverage = (
   existingQty,
@@ -7,6 +9,6 @@ export const calculateWeightedAverage = (
   incomingPrice
 ) => {
   const totalQty = existingQty + incomingQty;
-  const avg = (existingAvg * existingQty + incomingPrice * incomingQty) / totalQty;
+  const avg = roundMoney((existingAvg * existingQty + incomingPrice * incomingQty) / totalQty);
   return { totalQty, avg };
 };

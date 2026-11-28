@@ -1,7 +1,7 @@
 import { describe, test, expect } from "vitest";
 import request from "supertest";
 import app from "../app.js";
-import { signupUser, authed } from "./helpers.js";
+import { signupUser, authed, pinPrices } from "./helpers.js";
 
 describe("Protected routes", () => {
   test("GET /auth/me without a token is rejected", async () => {
@@ -36,6 +36,7 @@ describe("Protected routes", () => {
   test("a user can only ever see their own holdings, never another user's", async () => {
     const userA = await signupUser();
     const userB = await signupUser();
+    pinPrices({ INFY: 100, TCS: 200 });
 
     await request(app)
       .post("/newOrder")

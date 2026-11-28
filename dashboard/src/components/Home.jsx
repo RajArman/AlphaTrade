@@ -4,6 +4,7 @@ import Dashboard from "./Dashboard";
 import TopBar from "./TopBar";
 import Loading from "./Loading";
 import { API_BASE_URL } from "../config";
+import { getAuthConfig, redeemLoginCodeFromUrl } from "../auth";
 
 const Home = () => {
   const [isVerified, setIsVerified] = useState(null); // null = loading, true = verified, false = not verified
@@ -11,25 +12,11 @@ const Home = () => {
   useEffect(() => {
   const verifyUser = async () => {
     try {
-      // get token from URL after login
-      const params = new URLSearchParams(window.location.search);
-      const urlToken = params.get("token");
+      // Arriving from the login page: swap the one-time ?code= for a
+      // session token (see ../auth.js).
+      await redeemLoginCodeFromUrl();
 
-      if (urlToken) {
-        localStorage.setItem("token", urlToken);
-
-        // remove token from URL after saving
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-
-      const token = urlToken || localStorage.getItem("token");
-
-      const res = await axios.get(`${API_BASE_URL}/auth/me`, {
-        withCredentials: true,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const res = await axios.get(`${API_BASE_URL}/auth/me`, getAuthConfig());
 
       if (res.data && res.data.success) {
         console.log("User verified successfully");

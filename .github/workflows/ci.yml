@@ -2,9 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # upgrade/** too, so work branches get the full CI run (including the
+    # Redis benchmark) before anything is merged into main.
+    branches: [main, "upgrade/**"]
   pull_request:
     branches: [main]
+  # Lets the Redis benchmark be re-run on demand from the Actions tab.
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   backend-unit:
@@ -25,10 +32,10 @@ jobs:
       - run: npm ci
 
       - name: Run unit tests with coverage
-        run: node --test --experimental-test-coverage tests/*.test.js
+        run: node --test --experimental-test-coverage --test-coverage-exclude='tests/**' tests/*.test.js
 
   backend-integration:
-    name: Backend Integration Tests
+    name: Backend Integration Tests + Coverage Gate
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -53,8 +60,58 @@ jobs:
           path: ~/.cache/mongodb-binaries
           key: ${{ runner.os }}-mongodb-binaries
 
-      - name: Run integration tests
-        run: npm run test:integration
+      # Fails the job if API-layer coverage drops below the thresholds in
+      # backend/vitest.config.js (95% lines/statements/functions, 90% branches).
+      - name: Run integration tests with coverage thresholds
+        run: npm run test:integration:coverage
+
+  benchmark:
+    name: Redis Cache Benchmark
+    # Not on pull requests: it's a measurement, not a correctness check.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - run: npm ci
+
+      - name: Cache mongodb-memory-server binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: ${{ runner.os }}-mongodb-binaries
+
+      # Same workload as documented in backend/bench/cache-benchmark.js.
+      # The Markdown summary is written to this job's summary page.
+      - name: Run benchmark (cache OFF vs ON)
+        env:
+          REDIS_URL: redis://localhost:6379
+        run: npm run bench -- --users 50 --loads 20 --trade-every 5 --repeats 3
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-benchmark-results
+          path: backend/bench/results/
 
   dashboard:
     name: Dashboard

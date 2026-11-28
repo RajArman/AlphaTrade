@@ -1,2 +1,5 @@
 .env
 node_modules/
+coverage/
+# Local benchmark runs; the canonical results come from the CI "benchmark" job artifact.
+bench/results/

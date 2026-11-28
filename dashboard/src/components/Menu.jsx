@@ -4,6 +4,7 @@ import axios from "axios";
 import "./Menu.css";
 import GeneralContext from "./GeneralContext";
 import { API_BASE_URL } from "../config";
+import { clearToken } from "../auth";
 
 import {
   Menu as MuiMenu,
@@ -78,12 +79,16 @@ const Menu = () => {
       );
 
       handleClose();
+    } catch (err) {
+      console.error("Logout failed", err);
+    } finally {
+      // Always drop the local token - previously logout cleared only the
+      // cookie, so the dashboard stayed logged in via localStorage.
+      clearToken();
 
       setTimeout(() => {
         window.location.href = "https://alpha-trade-6k67.vercel.app/login";
       }, 500);
-    } catch (err) {
-      console.error("Logout failed", err);
     }
   };
 
