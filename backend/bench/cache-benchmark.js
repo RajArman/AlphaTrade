@@ -194,7 +194,9 @@ const runMode = async (mode, redisClient) => {
       requests: totalRequests,
       mongoReads: counters.reads,
       mongoWrites: counters.writes,
-      readsByCollection: counters.readsByCollection,
+      // Copy, not the live object: the next repeat's (unmeasured) seeding
+      // would otherwise keep incrementing this run's breakdown.
+      readsByCollection: { ...counters.readsByCollection },
       readsPerPageLoad: round(counters.reads / result.pageLoads),
       cache: redisClient ? { ...cacheStats, hitRate: round(cacheStats.hits / Math.max(1, cacheStats.hits + cacheStats.misses), 4) } : null,
       throughputRps: round(totalRequests / (result.wallMs / 1000), 1),
@@ -216,9 +218,16 @@ const runMode = async (mode, redisClient) => {
 const summarize = (runs) => {
   const first = runs[0];
   const pick = (fn) => median(runs.map(fn));
+  // Report the run with the median read count (and the range), not just
+  // the first run. With the cache OFF every repeat reads exactly the same;
+  // with it ON the 4 parallel GETs of a page load race on a cold cache, so
+  // the count varies slightly with timing.
+  const medianRun = [...runs].sort((a, b) => a.mongoReads - b.mongoReads)[Math.floor(runs.length / 2)];
+  const reads = runs.map((r) => r.mongoReads);
   return {
-    ...first,
-    // Read counts are deterministic; assert it rather than assume it.
+    ...medianRun,
+    mongoReadsAllRepeats: reads,
+    mongoReadsRange: [Math.min(...reads), Math.max(...reads)],
     readCountsIdenticalAcrossRepeats: runs.every((r) => r.mongoReads === first.mongoReads),
     throughputRps: pick((r) => r.throughputRps),
     latencyMs: Object.fromEntries(
@@ -273,6 +282,11 @@ const main = async () => {
       ? {
           mongoReadsSaved: off.mongoReads - on.mongoReads,
           mongoReadReductionPercent: round(((off.mongoReads - on.mongoReads) / off.mongoReads) * 100, 1),
+          // Best and worst repeat: most ON reads -> lowest reduction.
+          reductionRangePercent: [
+            round(((off.mongoReads - on.mongoReadsRange[1]) / off.mongoReads) * 100, 1),
+            round(((off.mongoReads - on.mongoReadsRange[0]) / off.mongoReads) * 100, 1),
+          ],
           readsPerPageLoad: { off: off.readsPerPageLoad, on: on.readsPerPageLoad },
           cacheHitRate: on.cache.hitRate,
         }
@@ -307,13 +321,16 @@ Generated ${generatedAt} · Node ${environment.node} · ${environment.platform} 
 
 | Metric | Cache OFF | Cache ON |
 |---|---|---|
-| MongoDB reads (counted) | ${cacheOff.mongoReads} | ${cacheOn?.mongoReads ?? "-"} |
+| MongoDB reads (counted, median run) | ${cacheOff.mongoReads} | ${cacheOn?.mongoReads ?? "-"} |
+| Reads in each repeat | ${cacheOff.mongoReadsAllRepeats.join(", ")} | ${cacheOn?.mongoReadsAllRepeats.join(", ") ?? "-"} |
 | Reads per page load | ${cacheOff.readsPerPageLoad} | ${cacheOn?.readsPerPageLoad ?? "-"} |
 | Cache hit rate | - | ${cacheOn ? `${round(cacheOn.cache.hitRate * 100, 1)}%` : "-"} |
 | Throughput (req/s) | ${cacheOff.throughputRps} | ${cacheOn?.throughputRps ?? "-"} |
 | Read counts identical across repeats | ${cacheOff.readCountsIdenticalAcrossRepeats} | ${cacheOn?.readCountsIdenticalAcrossRepeats ?? "-"} |
 
-${comparison ? `**MongoDB read reduction: ${comparison.mongoReadReductionPercent}%** (${comparison.mongoReadsSaved} fewer reads).` : "_Cache-ON not measured (no REDIS_URL)._"}
+${comparison ? `**MongoDB read reduction: ${comparison.mongoReadReductionPercent}%** (${comparison.mongoReadsSaved} fewer reads; median runs). Range across repeats: ${comparison.reductionRangePercent[0]}%–${comparison.reductionRangePercent[1]}%.` : "_Cache-ON not measured (no REDIS_URL)._"}
+
+Rate limiting is skipped during the benchmark (NODE_ENV=test). The measured page-load GETs are not rate-limited in production either; each trade would add one rate-limit counter write, which is not a read.
 
 Reads by collection - OFF: \`${JSON.stringify(cacheOff.readsByCollection)}\`${cacheOn ? ` · ON: \`${JSON.stringify(cacheOn.readsByCollection)}\`` : ""}
 
