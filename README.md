@@ -115,7 +115,21 @@ cd backend
 REDIS_URL=redis://localhost:6379 npm run bench
 ```
 
-Baseline (cache OFF, deterministic): 7.2 MongoDB reads per page load — 4 of them are the auth middleware's per-request user lookup, which is deliberately not cached (a deleted user must lose access immediately).
+**Result** (CI run [46162347794](https://github.com/RajArman/AlphaTrade/actions/runs/46162347794), 2026-11-28, `redis:7.4.12`, 4-vCPU GitHub runner):
+
+| | Cache OFF | Cache ON |
+|---|---|---|
+| MongoDB reads (median of 3 repeats) | 7,200 | 4,793 |
+| Reads per page load | 7.2 | 4.79 |
+| Cache hit rate | — | 80.2% |
+
+**MongoDB reads cut by 33.4%** (range across repeats 33.3–33.4%).
+
+- **Why not more:** 4 of the 7.2 reads per page load are the auth middleware's user lookup. It is deliberately not cached, so a deleted user loses access immediately. So 41.7% is the most this cache could ever save on this workload. The rest of the gap is the invalidation after each trade (1 trade per 5 page loads).
+- **Latency:** median (p50) latency of the cached endpoints fell by about 17–18 ms (≈17%), for example `/allHoldings` from 102.9 to 85.3 ms. p95 was mixed.
+  - Absolute latency differs between CI machines, so treat it as indicative.
+  - MongoDB is in-memory on the same runner here, which understates what a network database round trip would save.
+- **Rate limiting** is skipped during the benchmark (`NODE_ENV=test`). This doesn't change the read counts: the measured page-load GETs aren't rate-limited in production either, and a limiter's counter update is a write.
 
 ## ⚙️ CI Pipeline
 
