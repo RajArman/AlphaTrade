@@ -1,20 +1,20 @@
-import mongoose from "mongoose";
 import { createServer } from "http";
 
 import app, { corsOrigins } from "./app.js";
 import { attachRealtime } from "./realtime.js";
+import { connectToDatabase, describeDbError } from "./utils/db.js";
 
 const PORT = process.env.PORT || 3002;
-const uri = process.env.MONGO_URL;
 
-// Connect to database
-mongoose
-  .connect(uri)
+// Start connecting at startup (warms the connection on a serverless cold
+// start). Requests on Vercel also wait for this same cached promise - see
+// requireDatabase in api/index.js - and a failed attempt is retried.
+connectToDatabase()
   .then(() => {
     console.log("DB connected");
   })
   .catch((error) => {
-    console.error("Database connection error:", error);
+    console.error("Database connection error:", describeDbError(error));
   });
 
 // Start the persistent server (HTTP + Socket.IO price stream) everywhere
