@@ -7,8 +7,8 @@ import { connectToDatabase, describeDbError } from "./utils/db.js";
 const PORT = process.env.PORT || 3002;
 
 // Start connecting at startup (warms the connection on a serverless cold
-// start). Requests on Vercel also wait for this same cached promise - see
-// requireDatabase in api/index.js - and a failed attempt is retried.
+// start). Every request also waits for this same cached promise - see
+// requireDatabase in app.js - and a failed attempt is retried.
 connectToDatabase()
   .then(() => {
     console.log("DB connected");

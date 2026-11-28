@@ -98,13 +98,10 @@ describe("requireDatabase middleware", () => {
     expect(connectFn).not.toHaveBeenCalled();
   });
 
-  test("the real app behind the middleware works end to end", async () => {
+  test("the real app runs the database check and serves requests once connected", async () => {
     const { default: app } = await import("../app.js");
-    const handler = express();
-    handler.use(requireDatabase());
-    handler.use(app);
 
-    const res = await request(handler).get("/prices/INFY");
+    const res = await request(app).get("/prices/INFY");
     expect(res.status).toBe(200);
   });
 });

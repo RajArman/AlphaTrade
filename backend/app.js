@@ -32,6 +32,7 @@ import { calculateAllocation, calculatePerformance } from "./utils/portfolioAnal
 import { createUserRateLimiter } from "./utils/userRateLimiter.js";
 import { buildPriceSnapshot } from "./utils/priceSimulator.js";
 import { CACHE_NAMESPACES, readThrough, invalidateUserCache } from "./utils/cache.js";
+import { requireDatabase } from "./utils/db.js";
 
 const app = express();
 
@@ -60,6 +61,13 @@ app.use(cors({
   methods: ["GET", "POST", "PUT", "DELETE"],
   credentials: true
 }));
+
+// Every request waits for the shared MongoDB connection (instant once
+// connected). If it can't connect, the request gets a fast 503 with the
+// real error logged, instead of hanging in Mongoose's 10 s buffer. Placed
+// after CORS so the 503 still carries CORS headers. This is in app.js, not
+// api/index.js, because Vercel serves the Express app exported by index.js.
+app.use(requireDatabase());
 
 app.use(cookieParser());
 
