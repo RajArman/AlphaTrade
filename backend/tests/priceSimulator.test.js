@@ -3,61 +3,107 @@ import assert from "node:assert/strict";
 
 import {
   SIMULATED_SYMBOLS,
-  nextPrice,
-  createInitialPriceState,
-  generatePriceTick,
-} from "../utils/priceSimulator.js";
+  SYMBOLS,
+  TICK_MS,
+  MAX_SLIPPAGE_PERCENT,
+  getTick,
+  priceAtTick,
+  getAllPricesAt,
+  priceFeed,
+  isKnownSymbol,
+  exceedsSlippage,
+  UnknownSymbolError,
+} from "../utils/marketPrice.js";
+import { buildPriceSnapshot } from "../utils/priceSimulator.js";
 
-test("nextPrice stays within +/-0.5% of the current price", () => {
-  const current = 100;
-  const updated = nextPrice(current);
+const T0 = Date.UTC(2026, 10, 28, 9, 15, 0); // a fixed instant
 
-  assert.ok(updated >= current * 0.995 - 0.01);
-  assert.ok(updated <= current * 1.005 + 0.01);
-});
-
-test("nextPrice never returns zero or a negative price, even from a tiny starting price", () => {
-  for (let i = 0; i < 50; i++) {
-    const updated = nextPrice(0.05);
-    assert.ok(updated > 0);
+test("the same symbol at the same moment always has the same price (any server instance agrees)", () => {
+  for (const symbol of SYMBOLS) {
+    assert.equal(priceFeed.getPrice(symbol, T0), priceFeed.getPrice(symbol, T0));
   }
 });
 
-test("nextPrice rounds to at most 2 decimal places (paise)", () => {
-  const updated = nextPrice(1555.45);
-  const decimals = (String(updated).split(".")[1] || "").length;
-  assert.ok(decimals <= 2);
+test("every instant inside one 3-second tick shares one price; the next tick can differ", () => {
+  const tickStart = getTick(T0) * TICK_MS;
+  const inside = [tickStart, tickStart + 1000, tickStart + TICK_MS - 1];
+
+  for (const symbol of SYMBOLS) {
+    const prices = inside.map((at) => priceFeed.getPrice(symbol, at));
+    assert.equal(new Set(prices).size, 1);
+  }
+
+  const changed = SYMBOLS.filter(
+    (symbol) => priceFeed.getPrice(symbol, tickStart) !== priceFeed.getPrice(symbol, tickStart + TICK_MS)
+  );
+  assert.ok(changed.length > 0, "prices should move between ticks");
 });
 
-test("createInitialPriceState seeds one entry per simulated symbol at its base price", () => {
-  const state = createInitialPriceState();
+test("prices stay within +/-7% of each symbol's base price over a simulated week", () => {
+  const startTick = getTick(T0);
+  const weekOfTicks = (7 * 24 * 60 * 60 * 1000) / TICK_MS;
 
-  assert.equal(state.size, SIMULATED_SYMBOLS.length);
-  SIMULATED_SYMBOLS.forEach(({ symbol, basePrice }) => {
-    assert.equal(state.get(symbol), basePrice);
+  for (const { symbol, basePrice } of SIMULATED_SYMBOLS) {
+    for (let tick = startTick; tick < startTick + weekOfTicks; tick += 97) {
+      const price = priceAtTick(symbol, tick);
+      assert.ok(price >= basePrice * 0.93 && price <= basePrice * 1.07, `${symbol} at ${tick}: ${price}`);
+    }
+  }
+});
+
+test("price moves between consecutive ticks are small (<= 0.6%), like a real ticker", () => {
+  const startTick = getTick(T0);
+
+  for (const symbol of SYMBOLS) {
+    for (let tick = startTick; tick < startTick + 2000; tick++) {
+      const a = priceAtTick(symbol, tick);
+      const b = priceAtTick(symbol, tick + 1);
+      assert.ok(Math.abs(b - a) / a <= 0.006, `${symbol} jumped ${a} -> ${b}`);
+    }
+  }
+});
+
+test("prices are always positive and rounded to at most 2 decimal places (paise)", () => {
+  for (const { symbol, price } of getAllPricesAt(T0)) {
+    assert.ok(price > 0, symbol);
+    assert.equal(Math.round(price * 100) / 100, price);
+  }
+});
+
+test("symbols move independently (not all in lockstep)", () => {
+  const tick = getTick(T0);
+  const relative = SIMULATED_SYMBOLS.map(
+    ({ symbol, basePrice }) => Math.round((priceAtTick(symbol, tick) / basePrice) * 1000)
+  );
+  assert.ok(new Set(relative).size > 1);
+});
+
+test("unknown symbols are rejected rather than priced", () => {
+  assert.equal(isKnownSymbol("INFY"), true);
+  assert.equal(isKnownSymbol("GOOGL"), false);
+  assert.throws(() => priceFeed.getPrice("GOOGL", T0), UnknownSymbolError);
+});
+
+test("slippage check: within 2% passes, beyond 2% (either direction) is refused", () => {
+  assert.equal(MAX_SLIPPAGE_PERCENT, 2);
+  assert.equal(exceedsSlippage(100, 101.99), false);
+  assert.equal(exceedsSlippage(100, 98.01), false);
+  assert.equal(exceedsSlippage(100, 102.5), true);
+  assert.equal(exceedsSlippage(100, 97), true);
+  assert.equal(exceedsSlippage(0.01, 2000), true); // the old "buy at 1 paisa" exploit
+});
+
+test("buildPriceSnapshot carries every symbol once, plus the tick for ordering", () => {
+  const snapshot = buildPriceSnapshot(T0);
+
+  assert.equal(snapshot.tick, getTick(T0));
+  assert.equal(snapshot.tickMs, TICK_MS);
+  assert.equal(snapshot.asOf, new Date(T0).toISOString());
+  assert.deepEqual(
+    snapshot.prices.map((p) => p.symbol).sort(),
+    SIMULATED_SYMBOLS.map((s) => s.symbol).sort()
+  );
+  snapshot.prices.forEach(({ symbol, price }) => {
+    assert.equal(price, priceFeed.getPrice(symbol, T0));
   });
-});
-
-test("generatePriceTick returns one update per symbol and advances the shared state", () => {
-  const state = createInitialPriceState();
-  const before = new Map(state);
-
-  const updates = generatePriceTick(state);
-
-  assert.equal(updates.length, SIMULATED_SYMBOLS.length);
-
-  updates.forEach(({ symbol, price }) => {
-    assert.ok(before.has(symbol));
-    assert.equal(state.get(symbol), price);
-  });
-});
-
-test("generatePriceTick emits every symbol exactly once", () => {
-  const state = createInitialPriceState();
-  const updates = generatePriceTick(state);
-
-  const symbols = updates.map((u) => u.symbol).sort();
-  const expected = SIMULATED_SYMBOLS.map((s) => s.symbol).sort();
-
-  assert.deepEqual(symbols, expected);
 });

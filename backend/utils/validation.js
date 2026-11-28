@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SYMBOLS } from "./marketPrice.js";
 
 export const signupSchema = z.object({
   email: z.string().email("Invalid email address"),
@@ -11,14 +12,36 @@ export const loginSchema = z.object({
   password: z.string().min(6, "Password is too short"),
 });
 
-export const buyOrderSchema = z.object({
-  name: z.string().min(1, "Stock name is required"),
-  qty: z.coerce.number().positive("Quantity must be a positive number"),
-  price: z.coerce.number().positive("Price must be a positive number"),
+export const exchangeCodeSchema = z.object({
+  code: z.string().min(20, "Invalid login code").max(200, "Invalid login code"),
 });
 
-export const sellOrderSchema = z.object({
-  name: z.string().min(1, "Stock name is required"),
-  qty: z.coerce.number().positive("Quantity must be a positive number"),
-  price: z.coerce.number().positive("Price must be a positive number"),
+export const MAX_ORDER_QTY = 10000;
+
+// Shared by buy and sell. Note what is NOT accepted from the client: the
+// execution price. `price` is only the price the user saw (the dashboard's
+// price box), used for the slippage check - the server always fills at its
+// own market price (see priceFeed in utils/marketPrice.js).
+const orderSchema = z.object({
+  name: z
+    .string()
+    .min(1, "Stock name is required")
+    .refine((symbol) => SYMBOLS.includes(symbol), "Unknown stock symbol"),
+  qty: z.coerce
+    .number()
+    .int("Quantity must be a whole number")
+    .positive("Quantity must be a positive number")
+    .max(MAX_ORDER_QTY, `Quantity cannot exceed ${MAX_ORDER_QTY}`),
+  price: z.coerce.number().positive("Price must be a positive number").optional(),
 });
+
+export const buyOrderSchema = orderSchema;
+export const sellOrderSchema = orderSchema;
+
+// Optional Idempotency-Key header: lets a client safely retry an order
+// (network blip, double click) without it executing twice.
+export const idempotencyKeySchema = z
+  .string()
+  .min(8, "Idempotency-Key must be 8-100 characters")
+  .max(100, "Idempotency-Key must be 8-100 characters")
+  .regex(/^[A-Za-z0-9_-]+$/, "Idempotency-Key may only contain letters, digits, - and _");
