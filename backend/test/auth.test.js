@@ -6,14 +6,17 @@ import User from "../model/UserModel.js";
 import { uniqueUser, signupUser } from "./helpers.js";
 
 describe("POST /auth/signup", () => {
-  test("registers a new user and returns a token and user object", async () => {
+  test("registers a new user and returns a one-time login code (never the JWT) and user object", async () => {
     const payload = uniqueUser();
 
     const res = await request(app).post("/auth/signup").send(payload);
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
-    expect(res.body.token).toBeTruthy();
+    expect(res.body.loginCode).toBeTruthy();
+    // The JWT is only ever set as an httpOnly cookie or returned by the
+    // one-time code exchange - never in signup/login bodies.
+    expect(res.body.token).toBeUndefined();
     expect(res.body.user.email).toBe(payload.email);
     expect(res.body.user.username).toBe(payload.username);
     // The API response should never echo the password back.
@@ -77,7 +80,8 @@ describe("POST /auth/login", () => {
       .send({ email: payload.email, password: payload.password });
 
     expect(res.status).toBe(200);
-    expect(res.body.token).toBeTruthy();
+    expect(res.body.loginCode).toBeTruthy();
+    expect(res.body.token).toBeUndefined();
     expect(res.body.user.email).toBe(payload.email);
   });
 

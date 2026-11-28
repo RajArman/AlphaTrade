@@ -32,14 +32,17 @@ export default function LoginForm() {
       );
 
       if (data.success) {
-         localStorage.setItem("token", data.token);
 
         toast.success(data.message || "Logged in successfully", {
           position: "bottom-right",
         });
 
         setTimeout(() => {
-          window.location.replace(`https://alpha-trade-hbht.vercel.app?token=${data.token}`);
+          // Hand the session to the dashboard (a different domain) with a
+          // one-time code - single-use, expires in 60s - never the JWT.
+          window.location.replace(
+            `https://alpha-trade-hbht.vercel.app?code=${encodeURIComponent(data.loginCode)}`
+          );
         }, 1000);
       } else {
         toast.error(data.message || "Login failed", {
