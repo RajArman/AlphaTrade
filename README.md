@@ -2,8 +2,6 @@
 
 A full-stack paper-trading platform where users trade stocks with a virtual wallet — real trade execution and portfolio math, simulated market data.
 
-> Built on a base UI/marketing site by Vinayak Gawade (initial commits, Oct 2025 – Jan 2026). The paper-trading engine, real-time prices, caching, tests and CI were added by Arman Raj — see `git log` for the exact split.
-
 **Live demo:** [alpha-trade-6k67.vercel.app](https://alpha-trade-6k67.vercel.app) (sign up / log in) · Dashboard: [alpha-trade-hbht.vercel.app](https://alpha-trade-hbht.vercel.app) · API: [alpha-trade-iota.vercel.app](https://alpha-trade-iota.vercel.app/prices)
 
 ---
