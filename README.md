@@ -4,7 +4,7 @@ A full-stack paper-trading platform where users trade stocks with a virtual wall
 
 > Built on a base UI/marketing site by Vinayak Gawade (initial commits, Oct 2025 – Jan 2026). The paper-trading engine, real-time prices, caching, tests and CI were added by Arman Raj — see `git log` for the exact split.
 
-[Repository](https://github.com/RajArman/AlphaTrade)
+**Live demo:** [alpha-trade-6k67.vercel.app](https://alpha-trade-6k67.vercel.app) (sign up / log in) · Dashboard: [alpha-trade-hbht.vercel.app](https://alpha-trade-hbht.vercel.app) · API: [alpha-trade-iota.vercel.app](https://alpha-trade-iota.vercel.app/prices)
 
 ---
 
@@ -79,12 +79,12 @@ AlphaTrade
 
 ## 🧪 Testing
 
-**241 backend tests** (112 unit + 129 integration) **+ 2 frontend tests**, all passing.
+**251 backend tests** (112 unit + 139 integration) **+ 2 frontend tests**, all passing in CI ([run 46176621162](https://github.com/RajArman/AlphaTrade/actions/runs/46176621162)).
 
 | Suite | Runner | Tests | Coverage |
 |---|---|---|---|
 | Backend unit | Node's built-in `node:test` | 112 | 100% lines on the trade-logic modules (`tradeMath`, `portfolioMath`, `portfolioAnalytics`, `marketPrice`, `money`, `validation`) |
-| Backend integration | Vitest + Supertest + `mongodb-memory-server` replica set | 129 | API layer: 100% lines/statements/functions, 94.84% branches — enforced in CI (95/95/95/90 floors) |
+| Backend integration | Vitest + Supertest + `mongodb-memory-server` replica set | 139 | API layer: 99.81% lines, 99.82% statements, 99.16% functions, 94.25% branches — enforced in CI (95/95/95/90 floors) |
 | Marketing site | Vitest + React Testing Library | 2 | — |
 
 The integration suite runs the real Express app against a real in-memory MongoDB **replica set** (transactions need one) and includes:
@@ -136,7 +136,7 @@ REDIS_URL=redis://localhost:6379 npm run bench
 A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push and pull request targeting `main` (and on demand):
 
 - **backend-unit** — 112 unit tests with coverage
-- **backend-integration** — 129 integration tests; fails if API-layer coverage drops below the thresholds
+- **backend-integration** — 139 integration tests; fails if API-layer coverage drops below the thresholds
 - **benchmark** — Redis cache benchmark against a `redis:7` service container (not on PRs)
 - **dashboard** — install, lint, production build
 - **frontend** — install, run tests, lint, production build
